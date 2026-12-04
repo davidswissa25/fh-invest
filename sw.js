@@ -5,7 +5,14 @@ const CACHE = "fh-invest-v1";
 // Where the app lives: "/" on the home server, "/fh-invest/" on GitHub Pages.
 const BASE = new URL(self.registration.scope).pathname;
 
+/** A newer page is kept and waiting for the app to reload */
+let updateReady = false;
+
 self.addEventListener("install", () => self.skipWaiting());
+// The app asks once it is listening, in case the news came before it was
+self.addEventListener("message", (event) => {
+  if (event.data?.type === "check" && updateReady) event.source?.postMessage({ type: "update-ready" });
+});
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
@@ -29,19 +36,30 @@ self.addEventListener("fetch", (event) => {
   if (req.mode === "navigate") {
     // The kept page at once, so the app opens instantly anywhere; a fresh one fetched
     // behind it for next time, when the server that serves the app can be reached.
-    const network = fetch(req).then((res) => {
-      if (res.ok) {
-        const copy = res.clone();
-        void caches.open(CACHE).then((c) => c.put(BASE, copy));
-      }
-      return res;
-    });
-    event.waitUntil(network.catch(() => undefined));
+    // If the fresh one differs, the app is told, and offers to load it.
+    updateReady = false;
+    const network = fetch(req);
+    event.waitUntil(
+      network
+        .then(async (res) => {
+          if (!res.ok) return;
+          const cache = await caches.open(CACHE);
+          const kept = await cache.match(BASE);
+          const fresh = await res.clone().text();
+          if (kept && (await kept.text()) === fresh) return;
+          await cache.put(BASE, res.clone());
+          if (kept) {
+            updateReady = true;
+            for (const c of await self.clients.matchAll({ type: "window" })) c.postMessage({ type: "update-ready" });
+          }
+        })
+        .catch(() => undefined),
+    );
     event.respondWith(
       caches
         .open(CACHE)
         .then((c) => c.match(BASE))
-        .then((kept) => kept ?? network)
+        .then((kept) => kept ?? network.then((res) => res.clone()))
         .catch(() => Response.error()),
     );
     return;
