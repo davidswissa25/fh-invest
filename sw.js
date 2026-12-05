@@ -9,10 +9,44 @@ const BASE = new URL(self.registration.scope).pathname;
 let updateReady = false;
 
 self.addEventListener("install", () => self.skipWaiting());
-// The app asks once it is listening, in case the news came before it was
+// The app asks once it is listening, in case the news came before it was; and asks for a
+// fresh look when it comes back to the front (a phone resumes a home-screen app without
+// opening its page again, so the check below would otherwise wait for a full restart).
 self.addEventListener("message", (event) => {
   if (event.data?.type === "check" && updateReady) event.source?.postMessage({ type: "update-ready" });
+  if (event.data?.type === "refresh") event.waitUntil(lookForUpdate(fetch(BASE, { cache: "no-store" })));
 });
+
+/** The files a page loads from assets/, so a kept page always has them, even after a later publish removes them */
+const assetsOf = (html) => [...new Set([...html.matchAll(/(?:src|href)="([^"]*assets\/[^"]+)"/g)].map((m) => new URL(m[1], self.registration.scope).href))];
+
+/**
+ * Compares a freshly fetched page with the kept one. A new page is kept only once every file
+ * it loads is in the cache too, and then the app is told, and offers to load it.
+ */
+async function lookForUpdate(network) {
+  try {
+    const res = await network;
+    if (!res.ok) return;
+    const cache = await caches.open(CACHE);
+    const kept = await cache.match(BASE);
+    const fresh = await res.clone().text();
+    if (kept && (await kept.text()) === fresh) return;
+    for (const url of assetsOf(fresh)) {
+      if (await cache.match(url)) continue;
+      const file = await fetch(url, { cache: "no-store" });
+      if (!file.ok) return;
+      await cache.put(url, file);
+    }
+    await cache.put(BASE, res.clone());
+    if (kept) {
+      updateReady = true;
+      for (const c of await self.clients.matchAll({ type: "window" })) c.postMessage({ type: "update-ready" });
+    }
+  } catch {
+    // Offline, or the server that serves the app can't be reached: the kept page stays
+  }
+}
 self.addEventListener("activate", (event) => {
   event.waitUntil(
     caches
@@ -35,26 +69,10 @@ self.addEventListener("fetch", (event) => {
 
   if (req.mode === "navigate") {
     // The kept page at once, so the app opens instantly anywhere; a fresh one fetched
-    // behind it for next time, when the server that serves the app can be reached.
-    // If the fresh one differs, the app is told, and offers to load it.
+    // behind it for next time.
     updateReady = false;
     const network = fetch(req);
-    event.waitUntil(
-      network
-        .then(async (res) => {
-          if (!res.ok) return;
-          const cache = await caches.open(CACHE);
-          const kept = await cache.match(BASE);
-          const fresh = await res.clone().text();
-          if (kept && (await kept.text()) === fresh) return;
-          await cache.put(BASE, res.clone());
-          if (kept) {
-            updateReady = true;
-            for (const c of await self.clients.matchAll({ type: "window" })) c.postMessage({ type: "update-ready" });
-          }
-        })
-        .catch(() => undefined),
-    );
+    event.waitUntil(lookForUpdate(network.then((res) => res.clone())));
     event.respondWith(
       caches
         .open(CACHE)
