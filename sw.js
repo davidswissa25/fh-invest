@@ -69,9 +69,10 @@ self.addEventListener("fetch", (event) => {
 
   if (req.mode === "navigate") {
     // The kept page at once, so the app opens instantly anywhere; a fresh one fetched
-    // behind it for next time.
+    // behind it for next time (asked of the server itself: GitHub Pages lets a browser
+    // reuse a page for ten minutes, which would hide a new version that long).
     updateReady = false;
-    const network = fetch(req);
+    const network = fetch(req.url, { cache: "no-cache" });
     event.waitUntil(lookForUpdate(network.then((res) => res.clone())));
     event.respondWith(
       caches
